@@ -350,7 +350,7 @@ export class SpaceList {
   }
 
   menu(w) {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 248, height: 460, props: { menu: "space", space: w.id } });
   }
 
   orderingDue(now, ms) {
@@ -546,9 +546,16 @@ export class SpaceList {
       .on_mouse_down("left", () => {
         this.pressed = w.id;
         this.over = w.id;
+        run("space.drag_start", { id: w.id });
       })
-      .on_mouse_move((_e, cx) => {
+      .on_mouse_move((e, cx) => {
         if (this.pressed === null) return;
+        if (!e.pressed_button) {
+          this.pressed = null;
+          this.over = null;
+          cx.notify();
+          return;
+        }
         const source = sp.find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
         if (this.over !== over) {
@@ -561,11 +568,19 @@ export class SpaceList {
         const over = this.over;
         this.pressed = null;
         this.over = null;
+        run("space.drag_cancel");
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
+      })
+      .on_window_mouse_move((e, cx) => {
+        if (this.pressed === w.id && !e.pressed_button) {
+          this.pressed = null;
+          this.over = null;
+          cx.notify();
+        }
       })
       .on_mouse_down("right", () => this.menu(w))
       .child(
@@ -593,7 +608,8 @@ export class SpaceList {
       .items_center()
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click(() => run("space.select", { id: w.id }))
+      .on_mouse_down("left", () => run("space.drag_start", { id: w.id }))
+      .on_mouse_up("left", () => { run("space.drag_cancel"); run("space.select", { id: w.id }); })
       .on_mouse_down("right", () => this.menu(w))
       .tooltip(w.name)
       // The same mark as the open list (the color dot a size up), so a folded space is still recognised.

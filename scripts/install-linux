@@ -1,6 +1,7 @@
 #!/bin/bash
-# Points ~/.local/bin/herdr-app at this checkout's release build and adds the
-# launcher entry with the Herdr icon. Re-run after moving the checkout.
+# Zergr: points ~/.local/bin/zergr at this checkout's release build and adds the
+# launcher entry with the Zergr icon. Re-run after moving the checkout.
+# It never touches an installed Herdr (herdr-app keeps its own link, entry and icon).
 set -euo pipefail
 
 [[ $(uname -s) == Linux ]] || { echo 'This installer is for Linux.' >&2; exit 1; }
@@ -8,19 +9,22 @@ cd "$(dirname "$0")/.."
 cargo build --release --locked
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
-ln -sfn "$PWD/target/release/herdr-app" "$HOME/.local/bin/herdr-app"
-cp assets/icons/herdr-ui-icon-clean.svg "$data/icons/hicolor/scalable/apps/herdr-app.svg"
-cat > "$data/applications/herdr-app.desktop" <<EOF
+mkdir -p "$HOME/.local/bin" "$data/applications"
+ln -sfn "$PWD/target/release/zergr" "$HOME/.local/bin/zergr"
+for size in 16 24 32 48 64 128 256 512; do
+  mkdir -p "$data/icons/hicolor/${size}x${size}/apps"
+  cp "assets/icons/zergr/zergr-$size.png" "$data/icons/hicolor/${size}x${size}/apps/zergr.png"
+done
+cat > "$data/applications/zergr.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Herdr
+Name=Zergr
 Comment=Terminals and coding agents that keep running
-Exec=$HOME/.local/bin/herdr-app
-Icon=herdr-app
+Exec=$HOME/.local/bin/zergr
+Icon=zergr
 Terminal=false
 Categories=Development;
-StartupWMClass=herdr-app
+StartupWMClass=zergr
 EOF
 update-desktop-database "$data/applications" 2>/dev/null || true
 # A stale icon cache hides new icons until it's rebuilt.
@@ -29,4 +33,4 @@ update-desktop-database "$data/applications" 2>/dev/null || true
 # so a fresh install shows an empty page in the taskbar.
 command -v dbus-send >/dev/null 2>&1 &&
   dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
-echo "Installed herdr-app. Quit and reopen Herdr to use the new build."
+echo "Installed zergr. Quit and reopen Zergr to use the new build."

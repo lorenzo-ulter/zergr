@@ -173,6 +173,8 @@ struct Grid {
     images: HashMap<(u32, u64, [u32; 4]), Arc<RenderImage>>,
     /// Where the pointer is over the pane.
     hover: Option<Point<Pixels>>,
+    /// Rounded corners for the terminal background quad (when inside a rounded pane frame).
+    corner_radii: Corners<Pixels>,
     /// The link under the pointer to underline: (row, first column, last column).
     link_spans: vt::Spans,
     /// Text an input method is still composing ("nihao" before "\u{4f60}\u{597d}"),
@@ -435,6 +437,7 @@ impl TerminalView {
                 buttons_down: Vec::new(),
                 images: HashMap::new(),
                 hover: None,
+                corner_radii: Corners::default(),
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
@@ -616,6 +619,11 @@ impl TerminalView {
                 None
             }
         }
+    }
+
+    /// Sets rounded corners on the terminal's background quad so it stays inside a rounded pane frame.
+    pub fn set_corner_radii(&self, radii: Corners<Pixels>) {
+        self.grid.borrow_mut().corner_radii = radii;
     }
 
     /// Attached tabs follow the window's theme even when they are not drawn.
@@ -2908,9 +2916,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     g.images.retain(|k, _| keep.contains(k));
     let link_spans = g.link_spans.clone();
     let marked = g.marked.clone();
+    let corner_radii = g.corner_radii;
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)).corner_radii(corner_radii));
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -3314,6 +3323,7 @@ impl Render for TerminalView {
             format!("{} matches", search_progress.total)
         };
         let address = self.address.clone();
+        let radii = self.grid.borrow().corner_radii;
 
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
@@ -3321,6 +3331,10 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .size_full()
             .relative()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             // Below 1, the layout's background shows through (cells a program colors stay solid).
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {

@@ -16,6 +16,8 @@ pub(super) fn padding(n: &Node) -> (f32, f32) {
 pub(super) struct TabFrame<'a> {
     pub(super) style: &'a PaneFrame,
     show_focus: bool,
+    pub(super) in_space_box: bool,
+    pub(super) embedded_lone: bool,
 }
 
 impl<'a> TabFrame<'a> {
@@ -23,15 +25,29 @@ impl<'a> TabFrame<'a> {
         Self::new(style, tab.root.panes().len(), tab.shown())
     }
 
+    pub(super) fn for_space_box(style: &'a PaneFrame, tab: &Tab) -> Option<Self> {
+        let panes = tab.root.panes().len();
+        Self::new(style, panes, tab.shown()).map(|mut f| {
+            f.in_space_box = true;
+            f.embedded_lone = panes == 1;
+            f
+        })
+    }
+
     pub(super) fn new(style: &'a PaneFrame, panes: usize, shown: &Node) -> Option<Self> {
         let split = panes > 1;
         (style.lone || split).then_some(Self {
             style,
             show_focus: style.focus_lone.unwrap_or(true) || (split && !shown.is_pane()),
+            in_space_box: false,
+            embedded_lone: false,
         })
     }
 
     pub(super) fn border(self, focused: bool) -> Option<&'a Line> {
+        if self.in_space_box {
+            return None;
+        }
         if focused && self.show_focus {
             self.style.focus.as_ref().or(self.style.border.as_ref())
         } else {

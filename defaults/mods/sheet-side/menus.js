@@ -1,7 +1,53 @@
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+import { h_flex, v_flex, ScrollHandle, Input, InputState, Slider, SliderTrack, SliderIndicator, SliderThumb, SliderState } from "gpui-base";
+import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, theme, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+
+const EXTRA_SWATCHES = [
+  ["#ff6b35", "Orange"], ["#14b8a6", "Teal"], ["#6366f1", "Indigo"],
+  ["#ec4899", "Pink"], ["#a3e635", "Lime"], ["#e5e5e5", "White"],
+];
+const ALL_SWATCHES = [...PALETTE, ...EXTRA_SWATCHES];
+const HUE_STOPS = ["#ff0000", "#ff8000", "#ffff00", "#80ff00", "#00ff00", "#00ff80", "#00ffff", "#0080ff", "#0000ff", "#8000ff", "#ff00ff", "#ff0080"];
+
+function normalizeHex(raw) {
+  const s = (raw ?? "").trim().replace(/^#/, "");
+  if (/^[0-9a-f]{6}$/i.test(s)) return `#${s.toLowerCase()}`;
+  if (/^[0-9a-f]{3}$/i.test(s)) return `#${s[0]}${s[0]}${s[1]}${s[1]}${s[2]}${s[2]}`.toLowerCase();
+  return null;
+}
+
+function hexToHsl(hex) {
+  const clean = normalizeHex(hex) ?? "#57c7ff";
+  const r = parseInt(clean.slice(1, 3), 16) / 255;
+  const g = parseInt(clean.slice(3, 5), 16) / 255;
+  const b = parseInt(clean.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, Math.round(l * 100)];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [Math.round(h * 60) % 360, Math.round(s * 100), Math.round(l * 100)];
+}
+
+function hslToHex(h, s, l) {
+  const hh = ((Number(h) % 360) + 360) % 360;
+  const ss = Math.max(0, Math.min(100, Number(s))) / 100;
+  const ll = Math.max(0, Math.min(100, Number(l))) / 100;
+  const c = (1 - Math.abs(2 * ll - 1)) * ss;
+  const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+  const m = ll - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (hh < 60) [r, g, b] = [c, x, 0];
+  else if (hh < 120) [r, g, b] = [x, c, 0];
+  else if (hh < 180) [r, g, b] = [0, c, x];
+  else if (hh < 240) [r, g, b] = [0, x, c];
+  else if (hh < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const byte = v => Math.round((v + m) * 255).toString(16).padStart(2, "0");
+  return `#${byte(r)}${byte(g)}${byte(b)}`;
+}
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -59,6 +105,8 @@ export class SidebarMenu {
     this.options = options;
     this.at = 0;
     this.colors = false;
+    this.hexFocused = false;
+    this.syncingInput = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
     if (options.menu !== "space") {
@@ -68,6 +116,47 @@ export class SidebarMenu {
       });
       return;
     }
+    const initialHex = normalizeHex(markFill(theme(), shared("space.colors")?.[options.space] ?? DEFAULT_COLOR)) ?? "#57c7ff";
+    const [h, s, l] = hexToHsl(initialHex);
+    this.customHex = initialHex;
+    this.hue = SliderState.new({ min: 0, max: 359, step: 1, value: h });
+    this.sat = SliderState.new({ min: 0, max: 100, step: 1, value: s });
+    this.light = SliderState.new({ min: 10, max: 95, step: 1, value: Math.max(10, Math.min(95, l)) });
+    this.hexInput = InputState.new({ placeholder: "#rrggbb", value: initialHex });
+
+    const onSlider = (_v, cx) => {
+      const hex = hslToHex(this.hue.value(), this.sat.value(), this.light.value());
+      this.customHex = hex;
+      this.syncingInput = true;
+      this.hexInput.set_value(hex);
+      this.syncingInput = false;
+      this.applyColor(hex);
+      cx.notify();
+    };
+    for (const slider of [this.hue, this.sat, this.light]) {
+      slider.on("change", onSlider);
+      slider.on("release", onSlider);
+    }
+    this.hexInput.on("focus", (_e, cx) => { this.hexFocused = true; cx.notify(); });
+    this.hexInput.on("blur", (_e, cx) => { this.hexFocused = false; cx.notify(); });
+    this.hexInput.on("change", (_e, cx) => {
+      if (this.syncingInput) return;
+      const hex = normalizeHex(this.hexInput.value());
+      if (!hex) return;
+      const [nh, ns, nl] = hexToHsl(hex);
+      this.customHex = hex;
+      this.hue.set_value(nh);
+      this.sat.set_value(ns);
+      this.light.set_value(Math.max(10, Math.min(95, nl)));
+      this.applyColor(hex);
+      cx.notify();
+    });
+    this.hexInput.on("submit", () => {
+      const hex = normalizeHex(this.hexInput.value());
+      if (hex) this.applyColor(hex);
+      closeOverlay(props().overlay);
+    });
+
     const space = spaces().find(s => s.id === options.space);
     const cwd = space && place(space, panes());
     if (!cwd) return;
@@ -130,10 +219,70 @@ export class SidebarMenu {
     ];
   }
 
-  chooseColor(token) {
+  applyColor(token) {
     const id = this.options.space;
     if (spaces().some(s => s.id === id)) setShared("space.colors", { ...(shared("space.colors") ?? {}), [id]: token });
+  }
+
+  chooseColor(token) {
+    this.applyColor(token);
     closeOverlay(props().overlay);
+  }
+
+  sliderRow(t, label, state, stops, thumbBg) {
+    return h_flex().gap(8).items_center()
+      .child(div().w(14).flex_none().text_size(11).text_color(t.dim).child(label))
+      .child(div().flex_1().min_w(0).child(
+        Slider.new(state).child(
+          SliderTrack.new(state).flex().items_center().h(20).w_full().cursor_pointer().child(
+            SliderIndicator.new(state)
+              .relative().w_full().h(8).rounded(4)
+              .child(h_flex().absolute().inset_0().rounded(4).overflow_hidden().children(
+                stops.map(color => div().flex_1().h_full().bg(color))
+              ))
+              .range_style(fill => fill.bg("#00000000"))
+              .child(SliderThumb.new(state).size(14).rounded(7).bg(thumbBg).border(2).border_color("#ffffff").ml(-7)),
+          ),
+        ),
+      ));
+  }
+
+  renderColorPicker(t, selected) {
+    const h = Number(this.hue.value());
+    const s = Number(this.sat.value());
+    const l = Number(this.light.value());
+    const currentHex = this.customHex ?? hslToHex(h, s, l);
+    const satStops = [0, 20, 40, 60, 80, 100].map(v => hslToHex(h, v, l));
+    const lightStops = [10, 27, 44, 61, 78, 95].map(v => hslToHex(h, s, v));
+    const swatchRow = (items, offset) => h_flex().h(30).gap(4).items_center().justify_between().children(
+      items.map(([token, name], j) => {
+        const idx = offset + j;
+        const fill = markFill(t, token);
+        const active = token.toLowerCase() === String(selected).toLowerCase();
+        return h_flex().id(`swatch-${token.replace("#", "hex-")}`).size(28).items_center().justify_center().rounded(6)
+          .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
+          .when(idx === this.colorAt, el => el.bg(t.selected))
+          .on_click(() => this.chooseColor(token))
+          .child(h_flex().size(18).items_center().justify_center().rounded(5).bg(fill)
+            .when(active, el => el.child(icon("check", 11).text_color(t.chrome))));
+      })
+    );
+    return v_flex().px(6).pt(4).pb(6).gap(6)
+      .child(swatchRow(PALETTE, 0))
+      .child(swatchRow(EXTRA_SWATCHES, PALETTE.length))
+      .child(div().my(2).h(1).bg(t.border))
+      .child(this.sliderRow(t, "H", this.hue, HUE_STOPS, hslToHex(h, 100, 50)))
+      .child(this.sliderRow(t, "S", this.sat, satStops, currentHex))
+      .child(this.sliderRow(t, "L", this.light, lightStops, currentHex))
+      .child(h_flex().pt(2).gap(6).items_center()
+        .child(div().size(24).flex_none().rounded(6).bg(currentHex).border(1).border_color(t.border))
+        .child(div().flex_1().min_w(0).h(26).px(6).rounded(6).bg(t.input).border(1).border_color(this.hexFocused ? t.accent : t.border)
+          .flex().items_center().text_size(12).text_color(t.foreground)
+          .child(Input.new(this.hexInput).size_full()))
+        .child(h_flex().id("color-done").h(26).px(8).flex_none().items_center().justify_center().rounded(6)
+          .bg(t.raised).text_size(11.5).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+          .on_click(() => closeOverlay(props().overlay))
+          .child("Done")));
   }
 
   render(t) {
@@ -142,6 +291,10 @@ export class SidebarMenu {
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
+        if (this.hexFocused) {
+          if (e.key === "escape") { this.hexInput.blur(); this.focus.focus(); cx.stop_propagation(); cx.notify(); }
+          return;
+        }
         if (e.key === "escape") {
           if (this.colors) { this.colors = false; this.colorAt = -1; }
           else closeOverlay(props().overlay);
@@ -150,11 +303,11 @@ export class SidebarMenu {
           this.at = (this.at + (e.key === "down" ? 1 : menu.length - 1)) % menu.length;
           this.scroll?.scroll_to_item(this.at);
         } else if (this.colors && (e.key === "left" || e.key === "right")) {
-          const count = PALETTE.length;
+          const count = ALL_SWATCHES.length;
           this.colorAt = this.colorAt < 0 ? (e.key === "right" ? 0 : count - 1)
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
-          if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
+          if (this.colors && this.colorAt >= 0) this.chooseColor(ALL_SWATCHES[this.colorAt][0]);
           else menu[this.at]?.action();
         } else return;
         cx.stop_propagation();
@@ -173,16 +326,11 @@ export class SidebarMenu {
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
+          .when(color, el => el.child(div().size(12).rounded(4).bg(markFill(t, selected)).border(1).border_color(t.border)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
         if (!color || !this.colors) return [row];
-        return [row, h_flex().h(33).px(6).gap(3).items_center().children(PALETTE.map(([token, name], j) =>
-          h_flex().id(`swatch-${token}`).size(28).items_center().justify_center().rounded(5)
-            .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
-            .when(j === this.colorAt, el => el.bg(t.selected))
-            .on_click(() => this.chooseColor(token))
-            .child(h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))
-              .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
+        return [row, this.renderColorPicker(t, selected)];
       }));
   }
 }

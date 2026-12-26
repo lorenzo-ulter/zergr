@@ -10,6 +10,7 @@ mod floats;
 mod movable;
 mod pane_drag;
 mod pane_size;
+mod space_drag;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
@@ -461,6 +462,8 @@ pub struct AppWindow {
     swapped: HashMap<String, String>,
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
+    space_drag: Option<space_drag::SpaceDrag>,
+    split_spaces: Option<space_drag::SplitSpaces>,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
     pane_grip_rows: RefCell<HashMap<String, f32>>,
@@ -603,6 +606,8 @@ impl AppWindow {
             swapped: HashMap::new(),
             float_drag: None,
             pane_drag: None,
+            space_drag: None,
+            split_spaces: None,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
             win_drag: None,
@@ -687,6 +692,7 @@ impl AppWindow {
             place_write: None,
             _visibility: None,
         };
+        w.sync_split_shared();
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
             if let Some(t) = crate::place::changed(window, cx) {
@@ -1490,22 +1496,22 @@ impl AppWindow {
                 }
             }
         }
-        if self.shows_tab()
-            && let Some(c) = self.model.active_tab()
-        {
-            let header = self.pane_frame().and_then(|f| f.style.header.as_ref()).and_then(|h| match &h.content {
+        if self.shows_tab() {
+            let header = self.pane_style().and_then(|f| f.header.as_ref()).and_then(|h| match &h.content {
                 HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
                 HeaderContent::Builtin(_) => None,
             });
-            for n in c.shown().visible_blocks() {
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    mods.push(pane_header_mod(n, name, props));
-                }
-                visit(n, &mut terms, &mut mods);
-                if let Some(a) = self.swapped.get(&n.id) {
-                    terms.push((format!("{}{SWAP}", n.id), a.clone()));
+            for c in self.shown_tabs() {
+                for n in c.shown().visible_blocks() {
+                    if let Some((name, props)) = &header
+                        && n.is_pane()
+                    {
+                        mods.push(pane_header_mod(n, name, props));
+                    }
+                    visit(n, &mut terms, &mut mods);
+                    if let Some(a) = self.swapped.get(&n.id) {
+                        terms.push((format!("{}{SWAP}", n.id), a.clone()));
+                    }
                 }
             }
         }
@@ -1841,6 +1847,11 @@ impl AppWindow {
         }
         self.publish_shown_copies();
 
+        // Drop stale split if either space closed.
+        if self.split_spaces.as_ref().is_some_and(|s| s.tabs(&self.model).is_none()) {
+            self.split_spaces = None;
+            self.sync_split_shared();
+        }
         // Keyboard to the focused pane when it changes (never steal it from an open dialog).
         let model_pane = self.model.focused_pane();
         let block = terminal_block(self.shown_chrome(), self.focused_pane.as_deref());
@@ -2054,6 +2065,64 @@ impl AppWindow {
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
         self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+    }
+
+    /// Focus-follows-mouse: moving the cursor over a pane makes it the focused
+    /// pane and gives it keyboard focus, without requiring a click.
+    fn focus_pane_on_hover(&mut self, id: &str, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.pressed_button.is_some()
+            || self.drag.is_some()
+            || self.pane_drag.is_some()
+            || self.space_drag.is_some()
+            || self.float_drag.is_some()
+            || self.win_drag.is_some()
+            || self.drag_from.is_some()
+            || self.overlays.iter().any(|o| o.kind.modal_keys())
+        {
+            return;
+        }
+        let in_tab = self.model.tab_of(id).is_some();
+        let in_chrome_term = terminal_block(self.shown_chrome(), Some(id)).is_some();
+        if !in_tab && !in_chrome_term {
+            return;
+        }
+
+        let pane_changed = self.focused_pane.as_deref() != Some(id);
+        let term = self.pane_term(id).map(|t| t.view.clone());
+        let needs_keyboard = match &term {
+            Some(view) => !view.read(cx).owns_keyboard_focus(window, cx) || self.focused_block.is_some(),
+            None => pane_changed,
+        };
+        if !pane_changed && !needs_keyboard {
+            return;
+        }
+
+        if pane_changed {
+            self.model.focus_pane(id);
+            self.focused_pane = Some(id.to_owned());
+            self.synced_model_pane = self.model.focused_pane();
+            remember_pane(&mut self.pane_history, id);
+        }
+
+        if let Some(view) = term {
+            self.focused_block = None;
+            view.read(cx).focus_target(cx).focus(window, cx);
+        } else if pane_changed {
+            if self.focusable(id) {
+                self.focused_block = Some(id.to_owned());
+                self.focus.focus(window, cx);
+                self.hand_keyboard();
+            } else {
+                self.focused_block = None;
+                self.focus.focus(window, cx);
+            }
+        }
+
+        if pane_changed {
+            self.publish(cx);
+            self.save();
+        }
+        cx.notify();
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -3432,9 +3501,29 @@ impl AppWindow {
                     self.model.spaces.get(i.checked_sub(1)?).map(|p| p.id.clone())
                 });
                 match id.filter(|id| self.model.space(id).is_some()) {
-                    Some(id) => self.model.active = Some(id),
+                    Some(id) => {
+                        if self.split_spaces.as_ref().is_some_and(|s| !s.contains(&id)) {
+                            self.split_spaces = None;
+                            self.sync_split_shared();
+                        }
+                        self.model.active = Some(id);
+                    }
                     None => return self.fail("no such space"),
                 }
+            }
+            "space.drag_start" => {
+                if let Some(id) = Self::arg(a, "id") {
+                    self.start_space_drag(id, cx);
+                }
+                return;
+            }
+            "space.drag_cancel" => {
+                self.cancel_space_drag(cx);
+                return;
+            }
+            "space.unsplit" => {
+                self.unsplit_spaces(Self::arg(a, "keep"), window, cx);
+                return;
             }
             "space.next" | "space.prev" => {
                 let n = self.model.spaces.len();
@@ -3542,6 +3631,14 @@ impl AppWindow {
                     return;
                 }
                 if c.root.panes().len() == 1 {
+                    if let Some(split) = &self.split_spaces
+                        && let Some(space) = self.model.space_of(&pane)
+                        && split.contains(&space.id)
+                    {
+                        let keep = if split.first == space.id { split.second.clone() } else { split.first.clone() };
+                        self.unsplit_spaces(Some(&keep), window, cx);
+                        return;
+                    }
                     let id = c.id.clone();
                     return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
                 }
@@ -4083,7 +4180,7 @@ impl AppWindow {
     fn neighbor(&self, from: &str, dir: &str, use_history: bool) -> Option<String> {
         let bounds = self.bounds.borrow();
         let cur = *bounds.get(from)?;
-        let mut candidates: Vec<String> = self.model.active_tab().into_iter()
+        let mut candidates: Vec<String> = self.shown_tabs().into_iter()
             .flat_map(|c| c.shown().visible_blocks().into_iter().filter(|n| n.is_pane()).map(|n| n.id.clone()))
             .collect();
         if use_history {
@@ -4454,7 +4551,7 @@ impl AppWindow {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
-            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
+            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Zergr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
@@ -4894,7 +4991,13 @@ impl AppWindow {
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
-            el = el.rounded(settings::z(r));
+            if frame.in_space_box {
+                if frame.embedded_lone {
+                    el = el.rounded_b(settings::z((r - 1.).max(0.)));
+                }
+            } else {
+                el = el.rounded(settings::z(r));
+            }
         }
         if let Some(bg) = &f.background {
             el = paint(el, bg);
@@ -4950,15 +5053,57 @@ impl AppWindow {
             }
         };
         el = shadow(el, f.shadow.as_deref());
+        let inner_radius = if frame.in_space_box && !frame.embedded_lone {
+            None
+        } else {
+            f.radius.filter(|r| *r > 0.).map(|r| {
+                let bw = if frame.in_space_box { 1. } else { line.map_or(0., |l| l.width) };
+                settings::z((r - bw).max(0.))
+            })
+        };
+        let (term_radii, head_top_round, head_bottom_round) = match (inner_radius, &f.header) {
+            (Some(r), Some(h)) if !h.hover() && !h.bottom() => (
+                gpui::Corners { top_left: px(0.), top_right: px(0.), bottom_right: r, bottom_left: r },
+                (!frame.in_space_box).then_some(r),
+                None,
+            ),
+            (Some(r), Some(h)) if !h.hover() && h.bottom() => (
+                gpui::Corners { top_left: r, top_right: r, bottom_right: px(0.), bottom_left: px(0.) },
+                None,
+                Some(r),
+            ),
+            (Some(r), _) => (gpui::Corners::all(r), None, None),
+            (None, _) => (gpui::Corners::default(), None, None),
+        };
+        if let Some(term) = self.pane_term(&n.id) {
+            term.view.read(cx).set_corner_radii(term_radii);
+        }
         let mut body = div().flex_1().min_h_0().flex().relative().child(inner);
         // No listeners, so no hitbox: clicks still reach the terminal below.
         // Use the terminal's opaque theme color even for transparent layouts.
-        let veil_layer = |v| div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v));
+        let veil_layer = |v| {
+            let d = div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v));
+            match (inner_radius, head_top_round, head_bottom_round) {
+                (Some(r), Some(_), None) => d.rounded_b(r),
+                (Some(r), None, Some(_)) => d.rounded_t(r),
+                (Some(r), _, _) => d.rounded(r),
+                (None, _, _) => d,
+            }
+        };
         if let Some(v) = veil {
             body = body.child(veil_layer(v));
         }
         let Some(h) = &f.header else { return finish(el.child(body)) };
-        let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
+        let op = settings::get().terminal_opacity;
+        let pane_bg = crate::terminal::hsla(crate::vt::theme().bg).opacity(op + op * (1.0 - op));
+        let mut head = div()
+            .flex_none()
+            .h(settings::z(pane_size::header_height(h)))
+            .w_full()
+            .flex()
+            .when(frame.in_space_box, |d| d.bg(pane_bg))
+            .when_some(head_top_round, |d, r| d.rounded_t(r).overflow_hidden())
+            .when_some(head_bottom_round, |d, r| d.rounded_b(r).overflow_hidden());
         if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
         {
@@ -5046,7 +5191,8 @@ impl AppWindow {
                 let axis = n.axis().unwrap();
                 el = if axis == Axis::Row { el.flex_row() } else { el.flex_col() };
                 let shown: Vec<&Node> = children.iter().filter(|c| !c.hidden).collect();
-                let gap = pane_size::gap(n, frame.map(|f| f.style));
+                let in_space_box = frame.is_some_and(|f| f.in_space_box);
+                let gap = if in_space_box { 1.0 } else { pane_size::gap(n, frame.map(|f| f.style)) };
                 // Weights are shares of what the fixed-size siblings leave, so they always fill it.
                 let total: f32 = shown
                     .iter()
@@ -5055,7 +5201,7 @@ impl AppWindow {
                     .max(f32::EPSILON);
                 for (i, child) in shown.iter().enumerate() {
                     if i > 0 {
-                        el = el.child(self.separator(n, axis, gap, i - 1, rendered_dividers, cx));
+                        el = el.child(self.separator(n, axis, gap, i - 1, in_space_box, rendered_dividers, cx));
                     }
                     // No clipping here: a child's shadow may fall outside it (the child clips itself).
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
@@ -5099,6 +5245,7 @@ impl AppWindow {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {
                     let id = n.id.clone();
+                    let hover_id = n.id.clone();
                     div()
                         .size_full()
                         .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -5113,6 +5260,9 @@ impl AppWindow {
                                 this.save();
                                 cx.notify();
                             }
+                        }))
+                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                            this.focus_pane_on_hover(&hover_id, ev, window, cx);
                         }))
                         .child(shown_terminal(&t.view, cx))
                         .into_any_element()
@@ -5135,35 +5285,64 @@ impl AppWindow {
                     .into_any_element(),
             },
             Content::Context { pane, .. } => {
-                let body = match self.model.active_tab() {
-                    Some(tab) => {
-                        let style = self.pane_style();
-                        let frame = style.and_then(|style| pane_size::TabFrame::for_tab(style, tab));
-                        let tab_scope = match (pane.as_ref(), style) {
-                            (Some(pane), Some(style)) if std::ptr::eq(pane, style) => scope.for_tab(n, &tab.root, style),
-                            _ => scope,
-                        };
-                        self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
-                    }
-                    None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
-                    None => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
-                            .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
-                            );
-                        let surface = c("surface");
-                        let opacity = settings::get().terminal_opacity;
-                        let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
-                        div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
-                            .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
-                                .flex().flex_col().items_center().gap(settings::z(8.0))
-                                .p(settings::z(12.0)).text_center().whitespace_normal()
-                                .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                                .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
-                            .into_any_element()
+                let body = if let Some(split) = &self.split_spaces
+                    && let Some((t1, t2)) = split.tabs(&self.model)
+                {
+                    let style = self.pane_style();
+                    let f1 = style.and_then(|s| pane_size::TabFrame::for_space_box(s, t1));
+                    let f2 = style.and_then(|s| pane_size::TabFrame::for_space_box(s, t2));
+                    let gap = settings::z(pane_size::gap(n, style).max(6.0));
+                    let container = div().size_full().flex().gap(gap);
+                    let container = if split.axis == Axis::Row { container.flex_row() } else { container.flex_col() };
+                    let t1_el = self.render_node(t1.shown(), focused, f1, scope, rendered_dividers, cx);
+                    let t2_el = self.render_node(t2.shown(), focused, f2, scope, rendered_dividers, cx);
+                    container
+                        .child(self.space_titled_box(&split.first, Some(&split.second), t1_el, true, cx))
+                        .child(self.space_titled_box(&split.second, Some(&split.first), t2_el, true, cx))
+                        .into_any_element()
+                } else {
+                    match self.model.active_tab() {
+                        Some(tab) => {
+                            let has_tabs_bar = self.shown_chrome().visible_blocks().iter().any(|b| b.id == "tabs");
+                            let style = self.pane_style();
+                            let frame = style.and_then(|style| {
+                                if !has_tabs_bar {
+                                    pane_size::TabFrame::for_space_box(style, tab)
+                                } else {
+                                    pane_size::TabFrame::for_tab(style, tab)
+                                }
+                            });
+                            let tab_scope = match (pane.as_ref(), style) {
+                                (Some(pane), Some(style)) if std::ptr::eq(pane, style) => scope.for_tab(n, &tab.root, style),
+                                _ => scope,
+                            };
+                            let tab_el = self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx);
+                            if !has_tabs_bar && let Some(space_id) = self.model.active.clone() {
+                                self.space_titled_box(&space_id, None, tab_el, false, cx)
+                            } else {
+                                tab_el
+                            }
+                        }
+                        None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
+                        None => {
+                            let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
+                                .map_or_else(
+                                    || "A space keeps a folder, its terminals, and its agents together.".into(),
+                                    |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                );
+                            let surface = c("surface");
+                            let opacity = settings::get().terminal_opacity;
+                            let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
+                            div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
+                                .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
+                                    .flex().flex_col().items_center().gap(settings::z(8.0))
+                                    .p(settings::z(12.0)).text_center().whitespace_normal()
+                                    .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
+                                    .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c("foreground")).child("No space open"))
+                                    .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
+                                .into_any_element()
+                        }
                     }
                 };
                 if let Some(cover) = scope.active()
@@ -5189,6 +5368,7 @@ impl AppWindow {
                 .key_context(key_context("Mod", "mod", &inst.name))
                 .when(in_pane, |d| {
                     let id = slot.to_owned();
+                    let hover_id = slot.to_owned();
                     d.on_any_mouse_down(cx.listener(move |this, _, _, cx| {
                         if this.focused_pane.as_deref() != Some(id.as_str()) {
                             this.model.focus_pane(&id);
@@ -5197,6 +5377,9 @@ impl AppWindow {
                             this.save();
                             cx.notify();
                         }
+                    }))
+                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                        this.focus_pane_on_hover(&hover_id, ev, window, cx);
                     }))
                 })
                 // Bare layout clicks leave the keyboard with the pane, but an input
@@ -5249,7 +5432,7 @@ impl AppWindow {
         row.into_any_element()
     }
 
-    fn separator(&self, n: &Node, axis: Axis, gap: f32, index: usize, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn separator(&self, n: &Node, axis: Axis, gap: f32, index: usize, default_line: bool, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let row = axis == Axis::Row;
         let zoom = settings::zoom();
         let resizable = self.resizable_divider(n, index).is_some();
@@ -5258,7 +5441,11 @@ impl AppWindow {
         let hovered = self.divider_window_hovered && self.drag.is_none()
             && hover_key.as_ref().is_some_and(|key| self.divider_hover.contains(key));
         let dragging = resizable && self.drag.as_ref().is_some_and(|d| d.container == n.id && d.index == index && d.axis == axis);
-        let line = n.divider.as_ref().map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))));
+        let line = n
+            .divider
+            .as_ref()
+            .map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))))
+            .or_else(|| default_line.then(|| (1.0 * zoom, c(if dragging { "accent" } else { "border" }))));
         let width = pane_size::separator_width(n, gap) * zoom;
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
         sep = if row { sep.w(px(width)).h_full() } else { sep.h(px(width)).w_full() };
@@ -5430,7 +5617,7 @@ impl AppWindow {
                 .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
-                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
+                .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(9.0)).shadow_lg())
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
@@ -6268,6 +6455,9 @@ impl Render for AppWindow {
                 if ev.keystroke.key == "escape" {
                     if this.pane_drag.is_some() {
                         this.cancel_pane_drag(cx);
+                        cx.stop_propagation();
+                    } else if this.space_drag.is_some() {
+                        this.cancel_space_drag(cx);
                         cx.stop_propagation();
                     } else if cx.stop_active_drag(window) {
                         cx.stop_propagation();
@@ -8444,6 +8634,65 @@ export default class TestSettings extends Settings {
     }
 
     #[test]
+    fn pane_focus_follows_cursor() {
+        in_own_process("pane_focus_follows_cursor_inner");
+    }
+
+    #[gpui::test]
+    fn pane_focus_follows_cursor_inner(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_focus_follows_cursor_inner") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            assert!(this.model.split("pa", crate::layout::Axis::Row, "pb", "t2"));
+            this.model.select_tab("a");
+            assert!(this.model.focus_pane("pa"));
+            this.sync(window, cx);
+        }));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (pa, pb) = cx.update(|_, cx| view.read_with(cx, |this, _| {
+            let b = this.bounds.borrow();
+            (b.get("pa").copied().expect("pa painted"), b.get("pb").copied().expect("pb painted"))
+        }));
+
+        // Moving with a button held (e.g. selecting/dragging) does not steal focus.
+        cx.simulate_mouse_move(pb.center(), gpui::MouseButton::Left, Default::default());
+        cx.update(|window, cx| view.read_with(cx, |this, cx| {
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            assert!(this.pane_focus("pa", cx).unwrap().is_focused(window));
+        }));
+
+        // Moving the cursor over pb focuses pb and gives it keyboard focus without clicking.
+        cx.simulate_mouse_move(pb.center(), None, Default::default());
+        cx.update(|window, cx| view.read_with(cx, |this, cx| {
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
+            assert!(this.pane_focus("pb", cx).unwrap().is_focused(window));
+        }));
+
+        // Moving back over pa focuses pa again.
+        cx.simulate_mouse_move(pa.center(), None, Default::default());
+        cx.update(|window, cx| view.read_with(cx, |this, cx| {
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+            assert!(this.pane_focus("pa", cx).unwrap().is_focused(window));
+        }));
+
+        // While a modal dialog is open, moving over pb does not steal focus.
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.open_overlay("dlg".into(), json!({ "kind": "dialog", "mod": "unused", "width": 100, "height": 100 }), window, cx);
+        }));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(pb.center(), None, Default::default());
+        cx.update(|_, cx| view.read_with(cx, |this, _| {
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
+        }));
+    }
+
+    #[test]
     fn new_tabs_without_focus_leave_the_shown_tab() {
         in_own_process("tab_new_without_focus");
     }
@@ -9088,7 +9337,7 @@ export default class Probe extends View {
             cx.window_title()
         };
         assert_eq!(title(json!("acorn"), cx).as_deref(), Some("acorn"));
-        assert_eq!(title(json!(null), cx).as_deref(), Some("Herdr"));
+        assert_eq!(title(json!(null), cx).as_deref(), Some("Zergr"));
     }
 
     include!("window/pane_size_tests.rs");

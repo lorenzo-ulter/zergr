@@ -156,7 +156,7 @@ impl AppWindow {
             }
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
                 .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
-        });
+        }).or_else(|| self.space_drag_preview());
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()
             .when(self.pane_drag.is_some(), |d| d.occlude().cursor(CursorStyle::ClosedHand))
@@ -169,13 +169,17 @@ impl AppWindow {
                         let _ = t.update(cx, |this, cx| {
                             this.pane_hover(ev.position, cx);
                             this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);
+                            this.space_drag_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);
                         });
                     }
                 });
                 let t = this.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && ev.button == MouseButton::Left
-                        && t.update(cx, |this, cx| this.pane_release(ev.position, window, cx)).unwrap_or(false)
+                        && t.update(cx, |this, cx| {
+                            this.pane_release(ev.position, window, cx)
+                                || this.space_drag_release(ev.position, window, cx)
+                        }).unwrap_or(false)
                     { cx.stop_propagation(); }
                 });
             },

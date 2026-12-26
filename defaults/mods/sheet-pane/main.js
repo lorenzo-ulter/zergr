@@ -1,6 +1,25 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, theme, home, layout } from "herdr";
+
+function hasNode(node, id) {
+  if (!node || typeof node !== "object") return false;
+  if (node.id === id) return true;
+  return Array.isArray(node.children) && node.children.some(child => hasNode(child, id));
+}
+
+function paneRadius(node) {
+  if (!node || typeof node !== "object") return 0;
+  if (!hasNode(node, "tabs")) return 0;
+  if (typeof node.content?.pane?.radius === "number") return node.content.pane.radius;
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      const r = paneRadius(child);
+      if (r > 0) return r;
+    }
+  }
+  return 0;
+}
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -63,13 +82,17 @@ export default class Pane extends View {
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const l = layout();
+    const unified = !hasNode(l, "tabs");
+    const r = paneRadius(l);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
       .px(14)
       .gap(8)
       .items_center()
-      .when(!background, el => el.bg(t.background))
+      .when(r > 0, el => el.rounded_t(Math.max(0, r - 1)))
+      .when(!background && !unified, el => el.bg(t.background))
       .text_size(12.5)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))

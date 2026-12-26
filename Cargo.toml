@@ -15,6 +15,12 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# Zergr: the program is called `zergr`. The package keeps upstream's name so
+# merges from herdr-app stay small.
+[[bin]]
+name = "zergr"
+path = "src/main.rs"
+
 [dependencies]
 ghostty-sys = { path = "crates/ghostty-sys" }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["render-to-image"] }
