@@ -24,6 +24,7 @@ mod macos;
 mod macos_check;
 mod mods;
 mod mod_files;
+mod omarchy;
 mod process_cwd;
 mod programs;
 mod remote_shell;
@@ -45,7 +46,7 @@ mod wsl;
 use gpui::*;
 
 const HELP: &str = "\
-herdr-app: the Herdr desktop app. With no arguments it opens the window.
+zergr: the Zergr desktop app. With no arguments it opens the window.
 
 Usage:
   herdr-app                        open the window
@@ -281,6 +282,6 @@ pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiv
                 ..Default::default()
             };
             cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
-                .expect("cannot open the Herdr window");
+                .expect("cannot open the Zergr window");
             cx.activate(true);
 }

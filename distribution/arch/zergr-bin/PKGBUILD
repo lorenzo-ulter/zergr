@@ -40,8 +40,8 @@ Categories=Development;
 StartupWMClass=zergr
 EOF
 
-  install -Dm644 "$srcdir/extras/layouts/razer-bw.json" \
-    "$pkgdir/usr/share/zergr/extras/layouts/razer-bw.json"
-  install -Dm644 "$srcdir/extras/themes/razer-bw-glass.json" \
-    "$pkgdir/usr/share/zergr/extras/themes/razer-bw-glass.json"
+  install -Dm644 "$srcdir/extras/layouts/zergr.json" \
+    "$pkgdir/usr/share/zergr/extras/layouts/zergr.json"
+  install -Dm644 "$srcdir/extras/themes/omarchy.json" \
+    "$pkgdir/usr/share/zergr/extras/themes/omarchy.json"
 }

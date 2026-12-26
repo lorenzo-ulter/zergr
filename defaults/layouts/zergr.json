@@ -158,8 +158,8 @@
       ]
     }
   },
-  "title": "Razer B&W Glass",
-  "theme": "razer-bw-glass",
+  "title": "Zergr",
+  "theme": "omarchy",
   "window_blur": true,
   "terminal_opacity": 0.12,
   "type": "row",
@@ -389,5 +389,5 @@
     12,
     16
   ],
-  "preview": "mods/sheet-tabs/preview.svg"
+  "preview": "layouts/zergr.svg"
 }
