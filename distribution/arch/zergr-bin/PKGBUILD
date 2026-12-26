@@ -1,0 +1,47 @@
+# Maintainer: Lorenzo <https://github.com/lorenzo-ulter>
+pkgname=zergr-bin
+pkgver=0.1.21.zergr.1
+_tag=v0.1.21-zergr.1
+pkgrel=1
+pkgdesc="Custom fork of herdr-app with focus-follows-mouse, rounded glass panes, drag-to-split spaces, and custom branding (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/lorenzo-ulter/zergr"
+license=('Apache-2.0')
+depends=('wayland' 'libxkbcommon' 'vulkan-icd-loader' 'fontconfig' 'freetype2')
+provides=('zergr')
+conflicts=('zergr')
+options=('!strip')
+source=(
+  "zergr-linux-x86_64::https://github.com/lorenzo-ulter/zergr/releases/download/${_tag}/zergr-linux-x86_64"
+  "zergr-assets-${_tag}.tar.gz::https://github.com/lorenzo-ulter/zergr/releases/download/${_tag}/zergr-assets.tar.gz"
+)
+sha256sums=(
+  '53702dd110ac3f676c6b87340ebea78bbde4fe12c036d3bd4084e22864eb7a23'
+  'd12e8397d67efaa360bf0f9e7232240ce2de468183acbe5c03f8ec5014530f1b'
+)
+
+package() {
+  install -Dm755 "$srcdir/zergr-linux-x86_64" "$pkgdir/usr/bin/zergr"
+
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$srcdir/assets/icons/zergr/zergr-${size}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/zergr.png"
+  done
+
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/zergr.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Zergr
+Comment=Terminals and coding agents that keep running
+Exec=/usr/bin/zergr
+Icon=zergr
+Terminal=false
+Categories=Development;
+StartupWMClass=zergr
+EOF
+
+  install -Dm644 "$srcdir/extras/layouts/razer-bw.json" \
+    "$pkgdir/usr/share/zergr/extras/layouts/razer-bw.json"
+  install -Dm644 "$srcdir/extras/themes/razer-bw-glass.json" \
+    "$pkgdir/usr/share/zergr/extras/themes/razer-bw-glass.json"
+}
