@@ -1,41 +1,43 @@
-# Herdr
+# Zergr
 
-Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
+Zergr is a desktop app for terminals and coding agents, forked from [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app). Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
+
+## What's different in Zergr
+
+- **Zergr layout (default):** Sidebar-first window with rounded glass panes and no top tab bar. The original tabbed layout (`Herdr`), `Terminals`, and `Zergr 98` are still available in Settings → Look.
+- **Native Omarchy theme sync:** Automatically watches `~/.local/state/omarchy/current` and updates Zergr's `omarchy` theme instantaneously whenever you switch Omarchy themes—matching your terminal background color, translucency (`alpha`), and palette.
+- **Focus-follows-mouse** across split panes.
+- **Drag-to-split spaces** directly from the sidebar.
+- **Custom Zergr branding, icons, and prebuilt Linux packaging.**
 
 ## Install
 
-### Linux and macOS
+### Linux (x86_64, prebuilt)
+
+No Rust, Zig, or git clone required:
 
 ```sh
-curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/lorenzo-ulter/zergr/zergr/scripts/install-bin.sh | bash
 ```
 
-Linux needs a desktop session and a working Vulkan driver. macOS builds are available for Apple Silicon; Intel Mac users can [build from source](#build-from-source). Linux builds are x86-64 and ARM64.
+This downloads the latest prebuilt binary from [GitHub Releases](https://github.com/lorenzo-ulter/zergr/releases) into `~/.local/bin/zergr`, installs the Zergr icons and desktop entry, and copies the shipped extras. Linux needs a desktop session, a working Vulkan driver, and [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`).
 
-The installer adds Herdr to your apps and puts the command in `~/.local/bin`.
-Add that folder to your PATH if the installer asks.
-On macOS the app lives in `~/Applications/Herdr.app`.
-For drag-and-drop installation on Apple Silicon, download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Herdr to Applications.
+### Arch Linux / Omarchy (`PKGBUILD`)
 
-On macOS (Apple Silicon), you can also install with [Homebrew](https://brew.sh/):
+A `zergr-bin` PKGBUILD is included in [distribution/arch/zergr-bin/PKGBUILD](distribution/arch/zergr-bin/PKGBUILD):
 
 ```sh
-brew install --cask herdr-app
+cd distribution/arch/zergr-bin
+makepkg -si
 ```
 
-### Windows
+#### Omarchy tip: `Super+C` / `Super+V` copy & paste
 
-Run in PowerShell on x64 Windows with curl and tar installed (Windows 10 1803 or newer):
+To let Omarchy's universal `Super+C` / `Super+V` shortcuts send `Ctrl+Shift+C` / `Ctrl+Shift+V` inside Zergr (like other terminals), add this line to `~/.config/hypr/hyprland.lua`:
 
-```powershell
-irm https://releases.herdr.dev/app/install.ps1 | iex
+```lua
+o.window("^zergr$", { tag = "+terminal" })
 ```
-
-Herdr appears in the Start menu. The installer adds `%LOCALAPPDATA%\Programs\herdr-app` to your user PATH. Open a new terminal to pick it up.
-
-The shell and PowerShell installers download and run code. Read the [shell installer](distribution/install.sh) or [PowerShell installer](distribution/install.ps1) first if you prefer.
-They also install [herdr-core](https://github.com/herdrdev/herdr-core) if it is missing.
-The app can help install or update a core it cannot use.
 
 ## Find your work
 
@@ -56,10 +58,10 @@ Click an agent to see it. A worker without a pane opens in **peek**, over your t
 Ctrl-click a live terminal address in terminal text to peek at it; use Cmd-click on macOS.
 An address such as `t7` means a terminal on the same machine as the terminal showing it. `vps/t7` names one on another machine.
 
-The window arranges terminals. The core runs them.
+The window arranges terminals. The core (`herdr-core`) runs them.
 Closing the window leaves them running; closing a pane or tab ends its terminals.
 After a reboot or core crash, kept panes come back in their last folders.
-A program that tells the terminal how to resume it ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume), pi does) starts again there; other panes get a fresh shell.
+A program that tells the terminal how to resume it ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume), `pi` does) starts again there; other panes get a fresh shell.
 
 ## Work on another machine
 
@@ -72,47 +74,30 @@ Remote work keeps running when your local window closes or your laptop sleeps, a
 
 ## Make it yours
 
-Open the command palette to find an action by name, or open Settings to change fonts, colors, sounds and other preferences.
-Settings > Look also adjusts terminal line height, cell width and scroll speed. All default to 100%; layouts can override them with `terminal_line_height` (0.8–2), `terminal_cell_width` (0.8–2) and `terminal_scroll_speed` (0.1–5).
-The built-in layouts include Herdr, Terminals and Herdr 98.
+Open the command palette (`Ctrl+Shift+P`) to find an action by name, or open Settings to change fonts, colors, sounds and other preferences.
+Built-in layouts include **Zergr** (default), **Herdr**, **Terminals**, and **Zergr 98**.
 A **layout** arranges the window. **Mods** are small JavaScript programs that draw its panels, menus and dialogs.
 
-Duplicate a shipped layout or mod before changing its structure or code. Your copies stay yours; Herdr updates the shipped ones on start.
-Save a personal layout, mod or key file and the window reloads it.
-A broken edit keeps the last good version and reports the error.
+User config lives in `~/.config/zergr` (override with `HERDR_APP_HOME`).
+Duplicate a shipped layout or mod before changing its structure or code. Your copies stay yours; Zergr updates the shipped ones on start.
+Save a personal layout, mod, theme, or key file and the window reloads it live.
 
-Ctrl+Shift+P shows every command and its key (Cmd+Shift+P on macOS). Change any key in `keys.json`; see [the keys section](defaults/AGENTS.md#keys-keysjson) of the mod guide for the format, including JSON objects for named, typed command arguments.
-
-On macOS, Cmd+A selects the terminal's whole screen and scrollback, ready for Cmd+C.
-In vim and other alternate-screen apps, it selects only that screen.
-Linux and Windows keep Ctrl+A for the shell; bind `terminal.select_all` in `keys.json` if desired.
+Change any keybinding in `~/.config/zergr/keys.json`; see [the keys section](defaults/AGENTS.md#keys-keysjson) of the mod guide for the format.
 
 [Layouts and mods](docs/mods.md) · [Commands](docs/commands.md)
-
-## Updates and privacy
-
-Settings → Updates lets you choose Automatic, Notify only, or Off. Automatic checks hourly, downloads updates, and applies them on quit or restart. Notify only checks hourly and lets you choose when to download and restart. Off checks only when you click Check now. Your terminals keep running through an update.
-Package managers can set `HERDR_APP_NO_UPDATE=1` to disable in-app updates.
-On macOS, Finder and Dock launches don’t inherit shell environment variables. Set `"updates": "off"` in `settings.json` to turn off automatic updates for GUI installs, including Homebrew casks.
-What's New opens after select updates and is available from the command palette.
-Builds from source do not update themselves.
-
-Usage telemetry is on by default in releases. Turn it off in Settings → Privacy.
-Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
 
 ## For agents
 
 ```sh
-herdr-app --skill
+zergr --skill
 ```
 
-This prints the agent guide for driving the window. The herdr-core skill points agents here.
-Use herdr-core for running and coordinating programs; use the app to change what you see.
+This prints the agent guide for driving the window.
 
 ```sh
-herdr-app ls
-herdr-app status
-herdr-app commands
+zergr ls
+zergr status
+zergr commands
 ```
 
 The first two inspect the open window. The command list also works without one.
@@ -120,32 +105,16 @@ See the [command reference](docs/commands.md) for arguments.
 
 ## Build from source
 
-For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
-
-Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml).
-Linux needs the development packages listed in that workflow.
+Clone this repo with its submodules. Requires Rust 1.95.0 and Zig 0.16.0:
 
 ```sh
-git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
-cd herdr-app
-just build
-just test
-just install
+git clone --recurse-submodules https://github.com/lorenzo-ulter/zergr.git
+cd zergr
+cargo build --release
 ```
 
-Install [just](https://github.com/casey/just) to use these recipes.
-The platform installer builds a release and adds the app to your desktop.
-On Linux it links to this checkout, so keep the checkout in place.
-Quit and reopen Herdr to use the new build.
+On Linux, you can symlink `~/.local/bin/zergr` to `target/release/zergr` (or run `scripts/install-linux`).
 
-Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
+## License & Attribution
 
-To compare drawing changes on Windows, Linux or macOS, run the same fixed workloads against each build:
-
-```sh
-python scripts/bench.py --bin <app executable> --set spinners --seconds 20
-```
-
-The runner requires `hc` on PATH and uses the Python executable running the script. It prints a unique artifact folder with the run settings, counters and results, then stops its private app, terminals and core. Every set uses Python fixture programs; the default set’s TUI workload replaces historical `btop` measurements. `--only spinners` measures just the quiet native spinner scenario. `--set titles` runs eight agents whose titles spin after a prefix (`π ⠹ task`) on the main layout. Keep the window visible and the display awake, and compare the same window activity and display settings; inactive windows may draw at a lower rate. Windows records visibility, foreground activity and display Hz at each measurement boundary; other platforms mark these observations unavailable. Visibility does not establish occlusion. Draws are window render calls. Render-to-paint elapsed time stops before scene finalization, backend drawing, uploads and presentation; it is separate from OS process CPU time. Neither measures physical presentation or the FPS HUD’s derived MAX FPS.
-
-`python scripts/bench_compare.py ghostty --root <artifact folder>` reuses a run’s fake agent for the macOS comparison. Benchmark checks: `python -m unittest discover -s scripts -p test_bench.py`.
+Zergr is licensed under the [Apache License 2.0](LICENSE) and is forked from [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app).
