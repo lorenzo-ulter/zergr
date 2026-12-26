@@ -6,11 +6,23 @@ set -euo pipefail
 
 [[ $(uname -s) == Linux ]] || { echo 'This installer is for Linux.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release --locked
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$HOME/.local/bin" "$data/applications"
-ln -sfn "$PWD/target/release/zergr" "$HOME/.local/bin/zergr"
+
+if [[ ${1:-} != "--prebuilt" ]] && command -v cargo >/dev/null 2>&1; then
+  if [[ -z ${ZIG:-} ]] && [[ -x "$HOME/.local/share/zig-0.16.0/zig" ]]; then
+    export ZIG="$HOME/.local/share/zig-0.16.0/zig"
+  fi
+  cargo build --release --locked
+  ln -sfn "$PWD/target/release/zergr" "$HOME/.local/bin/zergr"
+else
+  url="https://github.com/lorenzo-ulter/zergr/releases/latest/download/zergr-linux-x86_64"
+  echo "Downloading prebuilt zergr binary from $url..."
+  rm -f "$HOME/.local/bin/zergr"
+  curl -fL "$url" -o "$HOME/.local/bin/zergr"
+  chmod +x "$HOME/.local/bin/zergr"
+fi
 for size in 16 24 32 48 64 128 256 512; do
   mkdir -p "$data/icons/hicolor/${size}x${size}/apps"
   cp "assets/icons/zergr/zergr-$size.png" "$data/icons/hicolor/${size}x${size}/apps/zergr.png"
