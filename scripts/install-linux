@@ -33,4 +33,12 @@ update-desktop-database "$data/applications" 2>/dev/null || true
 # so a fresh install shows an empty page in the taskbar.
 command -v dbus-send >/dev/null 2>&1 &&
   dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
+config=${XDG_CONFIG_HOME:-$HOME/.config}/zergr
+mkdir -p "$config/layouts" "$config/themes"
+for f in extras/layouts/*.json; do
+  [[ -f $f ]] && [[ ! -e "$config/layouts/$(basename "$f")" ]] && cp "$f" "$config/layouts/"
+done
+for f in extras/themes/*.json; do
+  [[ -f $f ]] && [[ ! -e "$config/themes/$(basename "$f")" ]] && cp "$f" "$config/themes/"
+done
 echo "Installed zergr. Quit and reopen Zergr to use the new build."
