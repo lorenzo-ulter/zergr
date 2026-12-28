@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, openOverlay, props, run, shared, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
@@ -64,7 +64,7 @@ export default class SheetSide extends View {
   }
 
   footer(t, narrow) {
-    const machine = spaces().find(s => s.active)?.machine ?? null;
+    const machine = shared("active.machine") ?? null;
     const label = machine ?? "This computer";
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
@@ -112,7 +112,7 @@ export default class SheetSide extends View {
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.brand(t))))
       .child(this.heading(t, narrow ? "" : "Projects").mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
-        .child(this.button(t, "sheet-new-space", "plus", "New project", () => run("space.new"))))
+        .child(this.button(t, "sheet-new-space", "plus", "New project", () => run("space.new", { machine: shared("active.machine") ?? "" }))))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {

@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, Input, InputState, Slider, SliderTrack, SliderIndicator, SliderThumb, SliderState } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, theme, window } from "herdr";
+import { closeOverlay, exec, keys, machines, notify, openOverlay, panes, props, run, setShared, shared, spaces, theme, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 import { addTailscalePeer, findTailscaleMatch, tailscalePeers } from "./tailscale.js";
 import { addGroup, getGroupMap, getGroups, setProjectGroup } from "./groups.js";
@@ -200,7 +200,7 @@ export class SidebarMenu {
 
   machines() {
     const close = () => closeOverlay(props().overlay);
-    const active = spaces().find(s => s.active)?.machine ?? null;
+    const active = shared("active.machine") ?? null;
     const next = machinesFromSpaces();
     const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(Boolean));
     for (const remote of [...names].sort()) {
@@ -212,15 +212,34 @@ export class SidebarMenu {
         label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
         action: () => {
           close();
+          setShared("active.machine", name);
           if (space) run("space.select", { id: space.id });
-          else run("space.new", { machine: name ?? "" });
         },
       })),
       ...tsExtra.map(peer => ({
         label: peer.name, icon: "server", hint: peer.online ? "Tailscale" : "offline",
         action: () => {
           close();
-          if (peer.online) addTailscalePeer(peer).then(r => { if (r.ok) run("space.new", { machine: peer.name }); });
+          if (!peer.online) {
+            notify({ title: `${peer.name} is offline`, body: "Turn it on or wake it up on Tailscale first.", level: "warning", timeout: 4000 });
+            return;
+          }
+          notify({ title: `Connecting to ${peer.name}…`, level: "info", timeout: 4000 });
+          addTailscalePeer(peer).then(r => {
+            if (r.ok) {
+              setShared("active.machine", peer.name);
+              notify({ title: `Connected to ${peer.name}`, level: "success", timeout: 3000 });
+            } else {
+              notify({
+                title: `Couldn't connect to ${peer.name}`,
+                body: r.interactive
+                  ? `Run \`sudo tailscale set --ssh\` on ${peer.name} (and turn Check mode off in Tailscale SSH rules), then try again.`
+                  : r.message,
+                level: "error",
+                timeout: 8000,
+              });
+            }
+          });
         },
       })),
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },

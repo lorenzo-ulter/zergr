@@ -448,15 +448,19 @@ export class SpaceList {
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed, sp, ms, colors) {
-    const rows = this.ordered(sp, ms);
+    const activeMachine = shared("active.machine") ?? null;
+    const allRows = this.ordered(sp, ms);
+    const rows = allRows.filter(r => (r.w.machine ?? null) === activeMachine);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const draw = r => {
       const fill = markFill(t, colors[r.w.id]);
       return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
     };
-    // Projects grouped by user-defined Spaces (Business, Tooling, Personal, etc.).
-    const loading = ms.some(k => k.layout === "loading")
-      || sp.some(s => !this.shown.has(s.id));
+    // Projects for the currently selected computer, grouped by user-defined Spaces.
+    const slot = ms.find(k => k.name === activeMachine);
+    const loading = slot?.layout === "loading"
+      || (!slot && activeMachine && this.machines.some(k => k.name === activeMachine && k.state === "connected"))
+      || sp.some(s => (s.machine ?? null) === activeMachine && !this.shown.has(s.id));
     if (loading && !rows.length) {
       this.activeAt = -1;
       return [h_flex().id("machine-loading-local").h(28).flex_none().px(collapsed ? 0 : 8).items_center()
