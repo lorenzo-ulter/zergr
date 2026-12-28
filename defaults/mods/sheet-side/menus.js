@@ -2,6 +2,8 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, Input, InputState, Slider, SliderTrack, SliderIndicator, SliderThumb, SliderState } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, theme, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { addTailscalePeer, findTailscaleMatch, tailscalePeers } from "./tailscale.js";
+import { addGroup, getGroupMap, getGroups, setProjectGroup } from "./groups.js";
 
 const EXTRA_SWATCHES = [
   ["#ff6b35", "Orange"], ["#14b8a6", "Teal"], ["#6366f1", "Indigo"],
@@ -105,14 +107,24 @@ export class SidebarMenu {
     this.options = options;
     this.at = 0;
     this.colors = false;
+    this.groups = false;
     this.hexFocused = false;
+    this.groupInputFocused = false;
     this.syncingInput = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
-        try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}
+        try {
+          const [core, peers] = await Promise.all([
+            coreMachines().catch(() => []),
+            tailscalePeers().catch(() => []),
+          ]);
+          this.coreMachines = core;
+          this.tsPeers = peers;
+          cx.notify();
+        } catch {}
       });
       return;
     }
@@ -156,6 +168,17 @@ export class SidebarMenu {
       if (hex) this.applyColor(hex);
       closeOverlay(props().overlay);
     });
+    this.groupInput = InputState.new({ placeholder: "New space name…" });
+    this.groupInput.on("focus", (_e, cx) => { this.groupInputFocused = true; cx.notify(); });
+    this.groupInput.on("blur", (_e, cx) => { this.groupInputFocused = false; cx.notify(); });
+    this.groupInput.on("submit", (_e, cx) => {
+      const created = addGroup(this.groupInput.value());
+      if (created) {
+        setProjectGroup(this.options.space, created.id);
+        closeOverlay(props().overlay);
+      }
+      cx.notify();
+    });
 
     const space = spaces().find(s => s.id === options.space);
     const cwd = space && place(space, panes());
@@ -183,6 +206,7 @@ export class SidebarMenu {
     for (const remote of [...names].sort()) {
       if (!next.has(remote)) next.set(remote, null);
     }
+    const tsExtra = (this.tsPeers ?? []).filter(p => !findTailscaleMatch(p, this.coreMachines) && !next.has(p.name));
     return [
       ...[...next].map(([name, space]) => ({
         label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
@@ -190,6 +214,13 @@ export class SidebarMenu {
           close();
           if (space) run("space.select", { id: space.id });
           else run("space.new", { machine: name ?? "" });
+        },
+      })),
+      ...tsExtra.map(peer => ({
+        label: peer.name, icon: "server", hint: peer.online ? "Tailscale" : "offline",
+        action: () => {
+          close();
+          if (peer.online) addTailscalePeer(peer).then(r => { if (r.ok) run("space.new", { machine: peer.name }); });
         },
       })),
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
@@ -214,7 +245,8 @@ export class SidebarMenu {
       command("Rename", "square-pen", "space.rename"),
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
-      { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      { label: "Space", icon: "folder", action: () => { this.groups = !this.groups; if (this.groups) this.colors = false; } },
+      { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; if (this.colors) this.groups = false; this.colorAt = -1; } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];
   }
@@ -285,18 +317,57 @@ export class SidebarMenu {
           .child("Done")));
   }
 
+  renderGroupPicker(t) {
+    const current = getGroupMap()[this.options.space] ?? null;
+    const list = [...getGroups(), { id: null, name: "None (ungrouped)" }];
+    return v_flex().px(6).pt(2).pb(6).gap(3)
+      .children(list.map(g =>
+        h_flex().id(`pick-group-${g.id ?? "none"}`).h(26).px(8).gap(8).rounded(6).items_center().cursor_pointer()
+          .text_size(12).text_color(current === g.id ? t.foreground : t.muted)
+          .when(current === g.id, el => el.bg(t.selected))
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click(() => {
+            setProjectGroup(this.options.space, g.id);
+            closeOverlay(props().overlay);
+          })
+          .child(div().flex_1().truncate().child(g.name))
+          .when(current === g.id, el => el.child(icon("check", 12)))))
+      .child(h_flex().pt(3).gap(5).items_center()
+        .child(div().flex_1().min_w(0).h(26).px(6).rounded(6).bg(t.input)
+          .border(1).border_color(this.groupInputFocused ? t.accent : t.border)
+          .flex().items_center().text_size(12).text_color(t.foreground)
+          .child(Input.new(this.groupInput).size_full()))
+        .child(h_flex().id("group-add-btn").h(26).px(8).flex_none().items_center().justify_center().rounded(6)
+          .bg(t.raised).text_size(11.5).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+          .on_click(() => {
+            const created = addGroup(this.groupInput.value());
+            if (created) {
+              setProjectGroup(this.options.space, created.id);
+              closeOverlay(props().overlay);
+            }
+          })
+          .child("Add")));
+  }
+
   render(t) {
     const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
+    const currentGroup = getGroups().find(g => g.id === getGroupMap()[this.options.space])?.name ?? null;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
-        if (this.hexFocused) {
-          if (e.key === "escape") { this.hexInput.blur(); this.focus.focus(); cx.stop_propagation(); cx.notify(); }
+        if (this.hexFocused || this.groupInputFocused) {
+          if (e.key === "escape") {
+            if (this.hexFocused) this.hexInput.blur();
+            if (this.groupInputFocused) this.groupInput.blur();
+            this.focus.focus();
+            cx.stop_propagation();
+            cx.notify();
+          }
           return;
         }
         if (e.key === "escape") {
-          if (this.colors) { this.colors = false; this.colorAt = -1; }
+          if (this.colors || this.groups) { this.colors = false; this.groups = false; this.colorAt = -1; }
           else closeOverlay(props().overlay);
         } else if (e.key === "up" || e.key === "down") {
           this.colorAt = -1;
@@ -315,6 +386,7 @@ export class SidebarMenu {
       })
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
+        const group = item.label === "Space";
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
@@ -326,11 +398,14 @@ export class SidebarMenu {
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
+          .when(group && Boolean(currentGroup), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(currentGroup)))
+          .when(group, el => el.child(icon(`chevron-${this.groups ? "down" : "right"}`, 11).text_color(t.dim)))
           .when(color, el => el.child(div().size(12).rounded(4).bg(markFill(t, selected)).border(1).border_color(t.border)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
-        if (!color || !this.colors) return [row];
-        return [row, this.renderColorPicker(t, selected)];
+        if (group && this.groups) return [row, this.renderGroupPicker(t)];
+        if (color && this.colors) return [row, this.renderColorPicker(t, selected)];
+        return [row];
       }));
   }
 }

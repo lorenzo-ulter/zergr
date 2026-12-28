@@ -6,6 +6,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
+import { addTailscalePeer, findTailscaleMatch, tailscalePeers } from "./tailscale.js";
+import { getGroupMap, getGroups, setProjectGroup } from "./groups.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -120,9 +122,13 @@ export class SpaceList {
     this.born = {};
     this.pressed = null;
     this.over = null;
+    this.overGroup = null;
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
     this.machinesLoaded = false;
+    this.tsPeers = [];
+    this.tsState = {}; // peer.name -> { busy, error, interactive }
+    this.tsAttempted = new Set();
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
       if (!this.reconnecting || typeof this.reconnecting !== "object" || Array.isArray(this.reconnecting)) this.reconnecting = {};
@@ -204,7 +210,10 @@ export class SpaceList {
   refreshMachines(cx) {
     cx.spawn(async cx => {
       try {
-        const known = await coreMachines();
+        const [known, peers] = await Promise.all([
+          coreMachines().catch(() => null),
+          tailscalePeers().catch(() => []),
+        ]);
         if (known) {
           this.machines = known;
           this.machinesLoaded = true;
@@ -218,7 +227,37 @@ export class SpaceList {
           }
           if (repaired) this.save("machines.reconnecting", this.reconnecting);
         }
+        if (Array.isArray(peers)) {
+          this.tsPeers = peers;
+          for (const peer of peers) {
+            if (findTailscaleMatch(peer, this.machines)) {
+              delete this.tsState[peer.name];
+              continue;
+            }
+            if (peer.online && !this.tsAttempted.has(peer.name)) {
+              this.tsAttempted.add(peer.name);
+              this.connectTailscale(peer, cx);
+            }
+          }
+        }
       } catch {}
+      cx.notify();
+    });
+  }
+
+  connectTailscale(peer, cx) {
+    if (this.tsState[peer.name]?.busy) return;
+    this.tsState[peer.name] = { busy: true, error: null, interactive: false };
+    cx.notify();
+    cx.spawn(async cx => {
+      const res = await addTailscalePeer(peer);
+      if (res.ok) {
+        delete this.tsState[peer.name];
+        const known = await coreMachines().catch(() => null);
+        if (known) this.machines = known;
+      } else {
+        this.tsState[peer.name] = { busy: false, error: res.message, interactive: res.interactive };
+      }
       cx.notify();
     });
   }
@@ -415,83 +454,91 @@ export class SpaceList {
       const fill = markFill(t, colors[r.w.id]);
       return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
     };
-    // Where the active space's row lands among the children this returns: the list scrolls by its direct
-    // children, and machine headers, login notes and loading rows count too.
-    this.activeAt = -1;
-    let before = 0;
-    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
-    const loading = m => {
-      const layout = ms.find(k => k.name === m)?.layout;
-      return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
-        || sp.some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
-    };
-    const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) {
-      if (loading(null) && !rows.length) return [loadingRow(null)];
+    // Projects grouped by user-defined Spaces (Business, Tooling, Personal, etc.).
+    const loading = ms.some(k => k.layout === "loading")
+      || sp.some(s => !this.shown.has(s.id));
+    if (loading && !rows.length) {
+      this.activeAt = -1;
+      return [h_flex().id("machine-loading-local").h(28).flex_none().px(collapsed ? 0 : 8).items_center()
+        .when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…")];
+    }
+    if (collapsed) {
       this.activeAt = rows.findIndex(r => r.w.active);
       return rows.map(draw);
     }
-    const machineNames = [null, ...remote];
-    return machineNames.flatMap((m) => {
-      const mine = rows.filter((r) => (r.w.machine ?? null) === m);
-      const repair = this.reconnecting[m];
-      const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
-      const connected = !m || machine?.state === "connected";
-      const rebuilt = this.rebuilt(machine) || !!repair;
-      const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
-      const folded = this.folded.has(m);
-      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
-      const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
-      const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
-        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
-        .cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => {
-          if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
-          folded ? this.folded.delete(m) : this.folded.add(m);
+
+    const groups = getGroups();
+    const validIds = new Set(groups.map(g => g.id));
+    const map = getGroupMap();
+    const ungrouped = rows.filter(r => !validIds.has(map[r.w.id]));
+    const items = [];
+    this.activeAt = -1;
+
+    if (ungrouped.length) {
+      for (const r of ungrouped) {
+        if (r.w.active) this.activeAt = items.length;
+        items.push(draw(r));
+      }
+    }
+
+    for (const g of groups) {
+      const mine = rows.filter(r => map[r.w.id] === g.id);
+      const foldKey = `group:${g.id}`;
+      const folded = this.folded.has(foldKey);
+      const dropTarget = this.pressed !== null && this.overGroup === g.id;
+      const head = h_flex()
+        .id(`group-head-${g.id}`)
+        .h(24)
+        .mt(items.length ? 6 : 0)
+        .px(6)
+        .gap(6)
+        .rounded(6)
+        .items_center()
+        .flex_none()
+        .cursor_pointer()
+        .text_size(11)
+        .font_medium()
+        .text_color(dropTarget ? t.foreground : t.dim)
+        .when(dropTarget, el => el.bg(t.selected).border(1).border_color(t.accent))
+        .when(!dropTarget, el => el.hover(s => s.bg(t.hover).text_color(t.muted)))
+        .on_mouse_move((e, cx) => {
+          if (this.pressed === null) return;
+          if (!e.pressed_button) { this.pressed = null; this.over = null; this.overGroup = null; cx.notify(); return; }
+          if (this.overGroup !== g.id || this.over !== null) {
+            this.overGroup = g.id;
+            this.over = null;
+            cx.notify();
+          }
+        })
+        .on_mouse_up("left", (_e, cx) => {
+          if (this.pressed !== null) {
+            const from = this.pressed;
+            this.pressed = null;
+            this.over = null;
+            this.overGroup = null;
+            run("space.drag_cancel");
+            setProjectGroup(from, g.id);
+            this.folded.delete(foldKey);
+            this.save("machines.folded", [...this.folded]);
+            cx.notify();
+            return;
+          }
+          folded ? this.folded.delete(foldKey) : this.folded.add(foldKey);
           this.save("machines.folded", [...this.folded]);
           cx.notify();
         })
-        .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
-          .flex_none().text_color(t.blocked).tooltip("Agents stop when you disconnect. Click for the fix.")
-          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 560 }); }).child("⚠")))
-        .when(!collapsed, el => el.child(icon))
-        .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
-        .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
-          .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
-          .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
-            .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
-            .child(div().id(`machine-connect-${m}`).text_color(repair?.error ? t.blocked : t.muted)
-              .hover(s => s.text_color(t.foreground))
-              .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
-              .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
-              .child(repair?.busy ? "Connecting…" : "Connect"))))
-          .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
-          .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
-          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
-      const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
-        .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("space.new", { machine: m ?? "" }))
-        .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ?? "this computer"}`)
-          .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
-            .child(svg("mods/workspace-chrome/plus.svg").size(10))))
-        .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
-      if (!collapsed && rebuilt) { before += 1; return [head]; }
-      const cell = collapsed ? railCell : (el) => el;
-      const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
-        .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
-        .child(h_flex().gap(5).items_center()
-          .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(11).text_color(t.muted).child(login))
-          .child(div().id(`machine-login-copy-${m}`).flex_none().px(5).py(2).rounded(4)
-            .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
-            .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
-            .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
-      if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
-      before += items.length;
-      return items;
-    });
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())
+        .child(div().flex_1().truncate().child(g.name))
+        .when(mine.length > 0, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(mine.length))));
+      items.push(head);
+      if (!folded) {
+        for (const r of mine) {
+          if (r.w.active) this.activeAt = items.length;
+          items.push(draw(r));
+        }
+      }
+    }
+    return items;
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
@@ -546,6 +593,7 @@ export class SpaceList {
       .on_mouse_down("left", () => {
         this.pressed = w.id;
         this.over = w.id;
+        this.overGroup = null;
         run("space.drag_start", { id: w.id });
       })
       .on_mouse_move((e, cx) => {
@@ -553,13 +601,15 @@ export class SpaceList {
         if (!e.pressed_button) {
           this.pressed = null;
           this.over = null;
+          this.overGroup = null;
           cx.notify();
           return;
         }
         const source = sp.find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.over !== over) {
+        if (this.over !== over || this.overGroup !== null) {
           this.over = over;
+          this.overGroup = null;
           cx.notify();
         }
       })
@@ -568,8 +618,11 @@ export class SpaceList {
         const over = this.over;
         this.pressed = null;
         this.over = null;
+        this.overGroup = null;
         run("space.drag_cancel");
         if (from !== null && over === w.id && from !== w.id) {
+          const targetGroup = getGroupMap()[w.id] ?? null;
+          setProjectGroup(from, targetGroup);
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });
@@ -579,6 +632,7 @@ export class SpaceList {
         if (this.pressed === w.id && !e.pressed_button) {
           this.pressed = null;
           this.over = null;
+          this.overGroup = null;
           cx.notify();
         }
       })
@@ -592,6 +646,7 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
+          .when(Boolean(w.machine), el => el.child(div().flex_none().px(4).py(1).rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(w.machine)))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
   }
