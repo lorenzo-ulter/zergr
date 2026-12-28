@@ -148,6 +148,66 @@ struct ProgramPadding {
 }
 
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
+/// Mosh-style predictive local echo for remote terminals (`machine/tN`):
+/// draws typed printable characters immediately on the next frame before the
+/// remote PTY echoes them back, without touching the underlying VT state.
+#[derive(Clone, Debug)]
+struct PendingEcho {
+    chars: Vec<char>,
+    anchor_x: usize,
+    anchor_y: usize,
+    updated_at: Instant,
+}
+
+const ECHO_EXPIRY: Duration = Duration::from_millis(750);
+
+/// Advances or clears speculative local echo once the remote PTY echoes back.
+fn reconcile_pending_echo(g: &mut Grid) {
+    let Some(pe) = g.pending_echo.as_mut() else { return };
+    if pe.chars.is_empty() || pe.updated_at.elapsed() >= ECHO_EXPIRY {
+        g.pending_echo = None;
+        return;
+    }
+    let frame = g.vt.frame();
+    let Some(cur) = frame.cursor else {
+        g.pending_echo = None;
+        return;
+    };
+    let (cx, cy) = (cur.x as usize, cur.y as usize);
+    if cy != pe.anchor_y || cx < pe.anchor_x {
+        g.pending_echo = None;
+        return;
+    }
+    let delta = cx - pe.anchor_x;
+    if delta == 0 {
+        return;
+    }
+    if delta > pe.chars.len() {
+        g.pending_echo = None;
+        return;
+    }
+    let Some(row) = frame.rows.get(cy) else {
+        g.pending_echo = None;
+        return;
+    };
+    // Verify that the echoed cells match our prediction (clears immediately on
+    // password masks, vim normal mode, or mismatched shell transformations).
+    for (i, &expected) in pe.chars.iter().take(delta).enumerate() {
+        let matched = row
+            .get(pe.anchor_x + i)
+            .is_some_and(|cell| cell.text.chars().next() == Some(expected));
+        if !matched {
+            g.pending_echo = None;
+            return;
+        }
+    }
+    pe.chars.drain(..delta);
+    pe.anchor_x = cx;
+    if pe.chars.is_empty() {
+        g.pending_echo = None;
+    }
+}
+
 struct Grid {
     padding: Option<ProgramPadding>,
     vt: Vt,
@@ -175,6 +235,8 @@ struct Grid {
     hover: Option<Point<Pixels>>,
     /// Rounded corners for the terminal background quad (when inside a rounded pane frame).
     corner_radii: Corners<Pixels>,
+    /// Speculative local echo overlay for remote terminals.
+    pending_echo: Option<PendingEcho>,
     /// The link under the pointer to underline: (row, first column, last column).
     link_spans: vt::Spans,
     /// Text an input method is still composing ("nihao" before "\u{4f60}\u{597d}"),
@@ -438,6 +500,7 @@ impl TerminalView {
                 images: HashMap::new(),
                 hover: None,
                 corner_radii: Corners::default(),
+                pending_echo: None,
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
@@ -737,6 +800,9 @@ impl TerminalView {
                     }
                 }
             }
+            if g.pending_echo.is_some() {
+                reconcile_pending_echo(&mut g);
+            }
             g.vt.take_title()
         };
         if let Some(title) = title {
@@ -777,7 +843,7 @@ impl TerminalView {
     /// Output is drawn on a shared clock (~30 a second), so panes printing
     /// out of step share window frames; right after active input, at once.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
-        if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+        if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(1000)) {
             cx.notify();
             return;
         }
@@ -855,6 +921,86 @@ impl TerminalView {
         {
             g.vt.scroll_to_bottom();
             g.core.input(ch, bytes);
+        }
+    }
+
+    /// Predicts printable ASCII/UTF-8 typing & backspace locally on remote
+    /// terminals (`machine/tN`) so keystrokes appear on screen in 0ms.
+    fn predict_echo(&self, bytes: &[u8], cx: &mut Context<Self>) {
+        if !self.address.contains('/') || bytes.is_empty() {
+            return;
+        }
+        let mut g = self.grid.borrow_mut();
+        if bytes == b"\x7f" || bytes == b"\x08" {
+            if let Some(pe) = &mut g.pending_echo {
+                pe.chars.pop();
+                pe.updated_at = Instant::now();
+                if pe.chars.is_empty() {
+                    g.pending_echo = None;
+                }
+                drop(g);
+                cx.notify();
+            }
+            return;
+        }
+        let printable = std::str::from_utf8(bytes)
+            .ok()
+            .filter(|s| !s.is_empty() && s.chars().count() <= 4 && s.chars().all(|c| !c.is_control()));
+        let Some(text) = printable else {
+            if g.pending_echo.take().is_some() {
+                drop(g);
+                cx.notify();
+            }
+            return;
+        };
+        let cols = usize::from(g.vt.cols);
+        let frame = g.vt.frame();
+        let Some(cur) = frame.cursor else {
+            g.pending_echo = None;
+            return;
+        };
+        let (cx_, cy_) = (cur.x as usize, cur.y as usize);
+        let now = Instant::now();
+        let schedule_expiry = match &mut g.pending_echo {
+            Some(pe) if pe.anchor_y == cy_ && pe.anchor_x == cx_ && pe.updated_at.elapsed() < ECHO_EXPIRY => {
+                for ch in text.chars() {
+                    if pe.anchor_x + pe.chars.len() + 1 < cols {
+                        pe.chars.push(ch);
+                    }
+                }
+                pe.updated_at = now;
+                false
+            }
+            slot => {
+                let mut chars = Vec::new();
+                for ch in text.chars() {
+                    if cx_ + chars.len() + 1 < cols {
+                        chars.push(ch);
+                    }
+                }
+                if chars.is_empty() {
+                    *slot = None;
+                    return;
+                }
+                *slot = Some(PendingEcho { chars, anchor_x: cx_, anchor_y: cy_, updated_at: now });
+                true
+            }
+        };
+        drop(g);
+        cx.notify();
+        if schedule_expiry {
+            cx.spawn(async |this, cx| {
+                cx.background_executor().timer(ECHO_EXPIRY).await;
+                let _ = this.update(cx, |this, cx| {
+                    let mut g = this.grid.borrow_mut();
+                    if g.pending_echo.as_ref().is_some_and(|pe| pe.updated_at.elapsed() >= ECHO_EXPIRY) {
+                        g.pending_echo = None;
+                        drop(g);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -1254,6 +1400,7 @@ impl TerminalView {
         let bytes = key_bytes_with_alt_override(&mut self.grid.borrow_mut().vt, ev, force_alt);
         if let Some(bytes) = bytes {
             self.send(&bytes);
+            self.predict_echo(&bytes, cx);
             return true;
         }
         false
@@ -2917,6 +3064,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let link_spans = g.link_spans.clone();
     let marked = g.marked.clone();
     let corner_radii = g.corner_radii;
+    let pending_echo = g.pending_echo.clone().filter(|pe| !pe.chars.is_empty() && pe.updated_at.elapsed() < ECHO_EXPIRY);
     drop(g);
 
     window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)).corner_radii(corner_radii));
@@ -3119,21 +3267,45 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     paint_images(ImageLayer::AboveText, window);
 
     if let Some(cur) = frame.cursor {
-        let (x, y) = (cur.x as usize, cur.y as usize);
+        let (mut x, y) = (cur.x as usize, cur.y as usize);
+        let cols = frame.rows.get(y).map_or(0, |r| r.len());
+        let echo_active = pending_echo.as_ref().filter(|pe| pe.anchor_y == y && pe.anchor_x == x && x + pe.chars.len() <= cols);
+        if let Some(pe) = echo_active {
+            let fg = hsla(vt::theme().fg);
+            let bg = hsla(frame.bg);
+            for (i, ch) in pe.chars.iter().enumerate() {
+                let p = at(x + i, y);
+                window.paint_quad(fill(snap_box(Bounds::new(p, size(cell.width, cell.height))), bg));
+                let s = ch.to_string();
+                let run = TextRun {
+                    len: s.len(),
+                    font: cell_font(false, false),
+                    color: fg,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(s.into(), px(crate::settings::font_size()), &[run], None);
+                paint_cell_text(&line, p, metrics, window, cx);
+            }
+            x = (x + pe.chars.len()).min(cols.saturating_sub(1));
+        }
         // The cursor stays on its logical cell, wherever that shows.
         let shown = visual_row(y);
         let (x, row) = match &shown {
             Some(BidiRow { cells, map, .. }) => (map.iter().position(|&l| l == x).unwrap_or(x), Some(cells.as_slice())),
             None => (x, frame.rows.get(y).map(|r| r.as_slice())),
         };
-        let wide = row.and_then(|r| r.get(x)).is_some_and(|c| c.wide);
+        let wide = echo_active.is_none() && row.and_then(|r| r.get(x)).is_some_and(|c| c.wide);
         let w = cell.width * if wide { 2.0 } else { 1.0 };
         let color = hsla(cur.color);
         let p = at(x, y);
         match (focused, cur.shape) {
             (true, CursorShape::Block) => {
                 window.paint_quad(fill(snap_box(Bounds::new(p, size(w, cell.height))), color));
-                if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
+                if echo_active.is_none()
+                    && let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty())
+                {
                     let run = TextRun {
                         len: c.text.len(),
                         font: cell_font(c.bold, c.italic),
@@ -3234,6 +3406,7 @@ impl EntityInputHandler for TerminalView {
         // input methods type into the program as usual.
         if !self.find_field_focused(window, cx) {
             self.send(text.as_bytes());
+            self.predict_echo(text.as_bytes(), cx);
         }
         cx.notify();
     }

@@ -1,7 +1,7 @@
 # Maintainer: Lorenzo <https://github.com/lorenzo-ulter>
 pkgname=zergr-bin
-pkgver=0.1.21.zergr.4
-_tag=v0.1.21-zergr.4
+pkgver=0.1.21.zergr.5
+_tag=v0.1.21-zergr.5
 pkgrel=1
 pkgdesc="Custom fork of herdr-app with focus-follows-mouse, rounded glass panes, drag-to-split spaces, and custom branding (prebuilt binary)"
 arch=('x86_64')
@@ -16,7 +16,7 @@ source=(
   "zergr-assets-${_tag}.tar.gz::https://github.com/lorenzo-ulter/zergr/releases/download/${_tag}/zergr-assets.tar.gz"
 )
 sha256sums=(
-  '2e3594570280e5e4daf9828c6dbadc093cf63c31ce132d80174aa7f155d6e9e0'
+  'a1781514c975d9e88763db457b09b0019ebfa8e72d80c98848ad0efd8a6fb0ed'
   '89505335ac58843c396cdcb0cebc8f82aeb6b6655b0a96e070c82dc797b2ab92'
 )
 
