@@ -1,6 +1,7 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, checking, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { distillTurn, isAutoDistillEnabled } from "./context_engine.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -161,12 +162,24 @@ export class AgentList {
 
   track(list, now) {
     let dirty = false;
+    const finished = [];
     for (const a of list) {
       const status = a.status === "done" ? "idle" : a.status;
       const previous = this.changed[a.address];
-      if ((previous?.s ?? previous?.status) === status) continue;
+      const prevStatus = previous?.s ?? previous?.status;
+      if (prevStatus === status) continue;
+      if (prevStatus === "working" && (status === "idle" || status === "blocked")) {
+        finished.push(a);
+      }
       this.changed[a.address] = { s: status, at: now };
       dirty = true;
+    }
+    if (this.persist && finished.length && !checking() && isAutoDistillEnabled()) {
+      const byId = new Map(spaces().map(s => [s.id, s]));
+      for (const a of finished) {
+        const sp = byId.get(a.space);
+        if (sp) distillTurn({ space: sp, address: a.address, manual: false }).catch(() => {});
+      }
     }
     if (!dirty) return;
     const addresses = new Set(list.map(a => a.address));

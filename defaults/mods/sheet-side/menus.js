@@ -261,6 +261,10 @@ export class SidebarMenu {
         props: { space: id, action } });
     } });
     return [
+      { label: "Context", icon: "layers", action: () => {
+        closeOverlay(props().overlay);
+        openOverlay({ mod: "context", kind: "dialog", width: 700, height: 540, props: { space: id } });
+      } },
       command("Rename", "square-pen", "space.rename"),
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
