@@ -1,0 +1,16 @@
+[Unit]
+Description=Zergr Linear Software Factory Foreman
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__HOME__/zergr/factory
+Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node __HOME__/zergr/factory/worker.js
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
