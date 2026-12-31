@@ -69,9 +69,8 @@ case "$cmd" in
       mkdir -p "$dir"
       chown "${AGENT_USER}:factory-foreman" "$dir"
       chmod 0750 "$dir"
-      run_as_agent "${WORKSPACES_ROOT}" git clone --no-hardlinks "$tmp_bundle" "$dir"
+      run_as_agent "${WORKSPACES_ROOT}" git clone --no-hardlinks --branch "$branch" "$tmp_bundle" "$dir"
       run_as_agent "$dir" git remote remove origin || true
-      run_as_agent "$dir" git checkout -B "$branch"
     else
       # Ensure workspace stays on the pinned branch with no remote credentials
       run_as_agent "$dir" git remote remove origin 2>/dev/null || true

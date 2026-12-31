@@ -459,8 +459,18 @@ async function commitPushAndOpenPr({ dir, idKey, branch, issue, summary }) {
   // 2. Foreman pulls ONLY git objects from agent workspace into foreman's private repo (hooks disabled)
   const pull = await run(
     "git",
-    ["-c", "core.hooksPath=/dev/null", "-c", `safe.directory=${dir}`, "fetch", dir, `HEAD:refs/heads/${branch}`],
-    { cwd: cfg.repoDir },
+    ["-c", "core.hooksPath=/dev/null", "fetch", dir, `HEAD:refs/heads/${branch}`],
+    {
+      cwd: cfg.repoDir,
+      env: {
+        ...process.env,
+        GIT_CONFIG_COUNT: "2",
+        GIT_CONFIG_KEY_0: "safe.directory",
+        GIT_CONFIG_VALUE_0: dir,
+        GIT_CONFIG_KEY_1: "safe.directory",
+        GIT_CONFIG_VALUE_1: path.join(dir, ".git"),
+      },
+    },
   );
   if (pull.code !== 0) throw new Error(`foreman fetch from workspace failed: ${pull.stderr.trim()}`);
 
