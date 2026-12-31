@@ -34,6 +34,7 @@ shift || true
 
 case "$cmd" in
   hc)
+    cd "${AGENT_HOME}"
     exec sudo -u "${AGENT_USER}" -H env -i \
       HOME="${AGENT_HOME}" \
       USER="${AGENT_USER}" \
