@@ -141,6 +141,22 @@ case "$cmd" in
     chmod -R g+rX "${dir}/.git" 2>/dev/null || true
     ;;
 
+  export-bundle)
+    id="${1:?missing id}"
+    out="${2:?missing out path}"
+    validate_id "$id"
+    case "$out" in
+      /tmp/zergr-export-*.bundle) ;;
+      *) echo "refusing export outside /tmp/zergr-export-*.bundle" >&2; exit 2 ;;
+    esac
+    dir="${WORKSPACES_ROOT}/${id}"
+    tmp_out="/tmp/zergr-agent-exp-${id}-$$.bundle"
+    run_as_agent "$dir" git -c core.hooksPath=/dev/null bundle create "$tmp_out" HEAD
+    mv -f "$tmp_out" "$out"
+    chown factory-foreman:factory-foreman "$out"
+    chmod 0600 "$out"
+    ;;
+
   prune)
     id="${1:?missing id}"
     validate_id "$id"

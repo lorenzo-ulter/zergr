@@ -456,23 +456,25 @@ async function commitPushAndOpenPr({ dir, idKey, branch, issue, summary }) {
     if (cm.code !== 0) throw new Error(`local commit failed: ${cm.stderr.trim()}`);
   }
 
-  // 2. Foreman pulls ONLY git objects from agent workspace into foreman's private repo (hooks disabled)
-  const pull = await run(
-    "git",
-    ["-c", "core.hooksPath=/dev/null", "fetch", dir, `HEAD:refs/heads/${branch}`],
-    {
-      cwd: cfg.repoDir,
-      env: {
-        ...process.env,
-        GIT_CONFIG_COUNT: "2",
-        GIT_CONFIG_KEY_0: "safe.directory",
-        GIT_CONFIG_VALUE_0: dir,
-        GIT_CONFIG_KEY_1: "safe.directory",
-        GIT_CONFIG_VALUE_1: path.join(dir, ".git"),
-      },
-    },
-  );
-  if (pull.code !== 0) throw new Error(`foreman fetch from workspace failed: ${pull.stderr.trim()}`);
+  // 2. Foreman pulls ONLY git objects via a clean bundle exported by factory-agent (never touches agent .git)
+  let fetchSource = dir;
+  let exportBundle = null;
+  try {
+    if (cfg.agentCtl) {
+      exportBundle = path.join(os.tmpdir(), `zergr-export-${idKey}-${process.pid}.bundle`);
+      const exp = await runCtl(["export-bundle", idKey, exportBundle], { timeout: 120_000 });
+      if (exp.code !== 0) throw new Error(`workspace export-bundle failed: ${exp.stderr.trim()}`);
+      fetchSource = exportBundle;
+    }
+    const pull = await run(
+      "git",
+      ["-c", "core.hooksPath=/dev/null", "fetch", fetchSource, `HEAD:refs/heads/${branch}`],
+      { cwd: cfg.repoDir },
+    );
+    if (pull.code !== 0) throw new Error(`foreman fetch from workspace failed: ${pull.stderr.trim()}`);
+  } finally {
+    if (exportBundle) fs.rmSync(exportBundle, { force: true });
+  }
 
   // 3. Refuse empty PRs (0 commits ahead of baseBranch)
   const ahead = await run("git", ["rev-list", "--count", `origin/${cfg.baseBranch}..refs/heads/${branch}`], { cwd: cfg.repoDir });
