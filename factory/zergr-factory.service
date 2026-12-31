@@ -1,16 +1,20 @@
 [Unit]
-Description=Zergr Linear Software Factory Foreman
-After=network-online.target tailscaled.service
-Wants=network-online.target
+Description=Zergr Linear Software Factory Foreman (secret-holding coordinator)
+After=network-online.target tailscaled.service herdr-core-agent.service
+Wants=network-online.target herdr-core-agent.service
 
 [Service]
 Type=simple
-User=__USER__
-WorkingDirectory=__HOME__/zergr/factory
-Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/node __HOME__/zergr/factory/worker.js
+User=factory-foreman
+Group=factory-foreman
+WorkingDirectory=/opt/zergr/factory
+Environment=ZERGR_FACTORY_ENV=/etc/zergr-factory/env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node /opt/zergr/factory/worker.js
 Restart=always
 RestartSec=10
+NoNewPrivileges=false
+PrivateTmp=false
 
 [Install]
 WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=herdr-core daemon for unprivileged factory-agent
+After=network-online.target tailscaled.service
+
+[Service]
+Type=forking
+User=factory-agent
+Group=factory-agent
+Environment=HOME=/home/factory-agent
+Environment=PATH=/home/factory-agent/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/factory-agent/.local/bin/hc server start
+ExecStop=/home/factory-agent/.local/bin/hc server stop
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

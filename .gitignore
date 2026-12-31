@@ -3,3 +3,6 @@
 /.brain
 /AGENTS.local.md
 /node_modules
+/factory/.env
+/factory/.env.*
+!/factory/.env.example

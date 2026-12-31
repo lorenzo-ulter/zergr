@@ -17,6 +17,7 @@ export class LinearClient {
         Authorization: this.apiKey,
       },
       body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(20_000),
     });
     if (!res.ok) {
       throw new Error(`Linear HTTP ${res.status}: ${await res.text()}`);
@@ -50,7 +51,7 @@ export class LinearClient {
     return { team, states };
   }
 
-  async listIssuesByState({ teamKey, stateName, label }) {
+  async listIssuesByState({ teamKey, stateName, label, maxPages = 4 }) {
     const filter = {
       team: { key: { eq: teamKey } },
       state: { name: { eqIgnoreCase: stateName } },
@@ -58,33 +59,43 @@ export class LinearClient {
     if (label) {
       filter.labels = { name: { eqIgnoreCase: label } };
     }
-    const data = await this.query(`
-      query Issues($filter: IssueFilter) {
-        issues(filter: $filter, first: 25) {
-          nodes {
-            id
-            identifier
-            title
-            description
-            priority
-            url
-            createdAt
-            updatedAt
-            state { id name }
-            labels { nodes { name } }
-            comments(first: 30) {
-              nodes {
-                id
-                body
-                createdAt
-                user { name email }
+    const issues = [];
+    let after = null;
+    for (let page = 0; page < maxPages; page++) {
+      const data = await this.query(`
+        query Issues($filter: IssueFilter, $after: String) {
+          issues(filter: $filter, first: 50, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              identifier
+              title
+              description
+              priority
+              url
+              createdAt
+              updatedAt
+              creator { name email }
+              assignee { name email }
+              state { id name }
+              labels { nodes { name } }
+              comments(first: 30) {
+                nodes {
+                  id
+                  body
+                  createdAt
+                  user { name email }
+                }
               }
             }
           }
         }
-      }
-    `, { filter });
-    const issues = data.issues?.nodes ?? [];
+      `, { filter, after });
+      const conn = data.issues;
+      issues.push(...(conn?.nodes ?? []));
+      if (!conn?.pageInfo?.hasNextPage || !conn?.pageInfo?.endCursor) break;
+      after = conn.pageInfo.endCursor;
+    }
     // Highest priority first (1 = Urgent, 2 = High, 3 = Medium, 4 = Low, 0 = None)
     issues.sort((a, b) => {
       const pa = a.priority === 0 ? 99 : a.priority;
